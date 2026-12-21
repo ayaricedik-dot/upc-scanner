@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#017cc4">
+<title>Barcode scanner</title>
+<!--
+  LIVE BARCODE SCANNER for the Receiving UPC check app.
+  Apps Script pages are not allowed to use the camera, so this page runs on its own web address
+  (for example GitHub Pages), reads the barcode with the live camera, and hands it back to the app:
+    - opened from the app's Scan button: it sends the barcode to the app's window and closes itself;
+    - otherwise: it goes back to the app's address (?return=) with ?upc=<barcode> added.
+  Holds no company data. Only sends a barcode back to an https://script.google.com/ address.
+-->
+<style>
+:root{--brand:#017cc4;--good:#12803c}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%;background:#000;color:#fff;font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none}
+video{position:fixed;top:0;left:0;width:100%;height:100%;object-fit:cover;background:#000}
+.top{position:fixed;top:0;left:0;right:0;z-index:3;display:flex;align-items:center;gap:10px;padding:max(10px,env(safe-area-inset-top)) 12px 14px;background:linear-gradient(rgba(0,0,0,.75),rgba(0,0,0,0))}
+.top h1{flex:1;margin:0;font-size:19px;font-weight:700}
+.ib{flex:none;width:48px;height:48px;border-radius:50%;border:0;background:rgba(255,255,255,.18);color:#fff;display:grid;place-items:center;cursor:pointer}
+.ib svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.ib.on{background:#fff;color:#000}
+.ib:focus-visible,.btn:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.box{position:fixed;left:50%;top:45%;z-index:2;width:min(86vw,560px);height:min(40vw,230px);transform:translate(-50%,-50%);border-radius:14px;box-shadow:0 0 0 200vmax rgba(0,0,0,.55)}
+.box i{position:absolute;width:34px;height:34px;border:5px solid var(--brand)}
+.box i:nth-child(1){top:-3px;left:-3px;border-right:0;border-bottom:0;border-top-left-radius:14px}
+.box i:nth-child(2){top:-3px;right:-3px;border-left:0;border-bottom:0;border-top-right-radius:14px}
+.box i:nth-child(3){bottom:-3px;left:-3px;border-right:0;border-top:0;border-bottom-left-radius:14px}
+.box i:nth-child(4){bottom:-3px;right:-3px;border-left:0;border-top:0;border-bottom-right-radius:14px}
+.laser{position:absolute;left:5%;right:5%;top:50%;height:2px;background:#ff3b3b;box-shadow:0 0 10px #ff3b3b;animation:sweep 1.4s ease-in-out infinite alternate}
+@keyframes sweep{from{transform:translateY(-34px)}to{transform:translateY(34px)}}
+.bottom{position:fixed;left:0;right:0;bottom:0;z-index:3;padding:18px 18px max(20px,env(safe-area-inset-bottom));text-align:center;background:linear-gradient(rgba(0,0,0,0),rgba(0,0,0,.8))}
+.status{margin:0;font-size:18px;font-weight:700}
+.hint{margin:6px auto 0;max-width:34em;font-size:15px;opacity:.85}
+.panel{position:fixed;inset:0;z-index:4;display:grid;place-content:center;gap:14px;padding:28px;text-align:center;background:#0e1b2a}
+.panel.ok{background:var(--good)}
+.panel h2{margin:0;font-size:24px}
+.panel p{margin:0;font-size:16px;max-width:30em}
+.code{font-size:clamp(28px,9vw,40px);font-weight:800;letter-spacing:.04em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.btns{display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
+.btn{min-height:50px;padding:0 22px;border-radius:12px;border:0;background:var(--brand);color:#fff;font:inherit;font-weight:700;font-size:17px;cursor:pointer}
+.btn.ghost{background:rgba(255,255,255,.15)}
+@media (prefers-reduced-motion:reduce){.laser{animation:none}}
+</style>
+</head>
+<body>
+<video id="v" playsinline muted autoplay></video>
+
+<header class="top">
+  <button class="ib" id="close" type="button" aria-label="Close scanner">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+  </button>
+  <h1 id="title">Scan product barcode</h1>
+  <button class="ib" id="torch" type="button" aria-label="Flashlight" aria-pressed="false" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8l-1 6H9z"/><path d="M9 9l1 12h4l1-12"/><path d="M12 13v3"/></svg>
+  </button>
+</header>
+
+<div class="box" id="box" aria-hidden="true"><i></i><i></i><i></i><i></i><div class="laser"></div></div>
+
+<footer class="bottom">
+  <p class="status" id="status" role="status">Starting camera…</p>
+  <p class="hint" id="hint">Line the barcode up inside the box and hold steady, 4 to 8 inches away.</p>
+</footer>
+
+<section class="panel" id="start" hidden>
+  <h2>Camera needed</h2>
+  <p id="startMsg">Tap Start to turn on the camera.</p>
+  <div class="btns"><button class="btn" id="startBtn" type="button">Start</button></div>
+</section>
+
+<section class="panel ok" id="done" hidden>
+  <p>Barcode read</p>
+  <div class="code" id="doneCode"></div>
+  <p id="doneMsg">Sending it to the app…</p>
+  <div class="btns" id="doneBtns" hidden>
+    <button class="btn ghost" id="copy" type="button">Copy</button>
+    <button class="btn" id="again" type="button">Scan another</button>
+  </div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js" integrity="sha384-BzBxP10ZE72aitqj5UMmUsbKFliP/DZqA8Wq+BNNhlIJDGoEd1tpkMYXOg9+n6sB" crossorigin="anonymous"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const P = new URLSearchParams(location.search);
+const TARGET = P.get('target') === 'exp' ? 'exp' : 'upc';
+const RET = P.get('return') || '';
+const EXP = P.get('exp') || '';
+const FORMATS = ['UPC_A', 'UPC_E', 'EAN_13', 'EAN_8', 'CODE_128', 'CODE_39', 'ITF'];
+const S = { stream: null, track: null, running: false, detector: null, reader: null, hints: null, last: '', lastAt: 0, hits: 0, torch: false, timer: 0 };
+
+/* GS1 check digit, same rule as the app */
+const checkDigit = d => { let s = 0; for (let i = d.length - 1, w = 3; i >= 0; i--, w = 4 - w) s += Number(d[i]) * w; return String((10 - s % 10) % 10); };
+const checkOk = c => c.length > 1 && checkDigit(c.slice(0, -1)) === c.slice(-1);
+function upcEOk(e) {
+  if (!/^[01]\d{7}$/.test(e)) return false;
+  const x = e.slice(1, 7), l = x[5];
+  const body = l <= '2' ? x.slice(0, 2) + l + '0000' + x.slice(2, 5) : l === '3' ? x.slice(0, 3) + '00000' + x.slice(3, 5)
+    : l === '4' ? x.slice(0, 4) + '00000' + x[4] : x.slice(0, 5) + '0000' + l;
+  return checkOk(e[0] + body + e[7]);
+}
+/** Numeric product codes must pass their check digit; text labels (Code 128/39) just need a sane length. */
+function valid(t) {
+  const d = t.replace(/\s/g, '');
+  if (/^\d+$/.test(d)) return d.length === 8 ? checkOk(d) || upcEOk(d) : d.length >= 12 && d.length <= 14 ? checkOk(d) : TARGET === 'exp' && d.length >= 3;
+  return t.length >= 3 && t.length <= 48;
+}
+
+function setStatus(t, hint) { $('status').textContent = t; if (hint !== undefined) $('hint').textContent = hint; }
+
+async function start() {
+  $('start').hidden = true;
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    return showStart('This browser can\'t use the camera on this page. Open it in Safari or Chrome.', false);
+  }
+  setStatus('Starting camera…');
+  try {
+    S.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+  } catch (e) {
+    const name = e && e.name;
+    if (name === 'NotAllowedError' || name === 'SecurityError') {
+      return showStart('Camera access is off for this page. iPhone (Safari): open the page menu in the address bar (aA on many iPhones), Website Settings, Camera, Allow. Android (Chrome): tap the icon left of the web address, Permissions, Camera, Allow. Then tap Start.', true);
+    }
+    if (name === 'NotFoundError' || name === 'OverconstrainedError') return showStart('No camera was found on this device.', false);
+    return showStart('The camera could not start (' + (e && e.message || name || 'unknown error') + '). Close other apps using the camera and tap Start.', true);
+  }
+  const v = $('v');
+  v.srcObject = S.stream;
+  try { await v.play(); } catch (e) { return showStart('Tap Start to show the camera.', true); }
+  S.track = S.stream.getVideoTracks()[0];
+  const caps = S.track && S.track.getCapabilities ? S.track.getCapabilities() : {};
+  if (caps.focusMode && caps.focusMode.indexOf('continuous') >= 0) S.track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+  $('torch').hidden = !caps.torch;
+  await pickDecoder();
+  if (!S.detector && !S.reader) return showStart('The barcode reader did not load. Check the internet connection and tap Start.', true);
+  setStatus('Scanning…');
+  S.running = true;
+  loop();
+}
+
+async function pickDecoder() {
+  if ('BarcodeDetector' in window) { // built into Chrome on Android: fast and accurate
+    try {
+      const have = await window.BarcodeDetector.getSupportedFormats();
+      const want = FORMATS.map(f => f.toLowerCase()).filter(f => have.indexOf(f) >= 0);
+      if (want.length) { S.detector = new window.BarcodeDetector({ formats: want }); return; }
+    } catch (e) { /* fall back to ZXing */ }
+  }
+  if (window.ZXing) {
+    const Z = window.ZXing;
+    S.hints = new Map();
+    S.hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, FORMATS.map(f => Z.BarcodeFormat[f]));
+    S.reader = new Z.MultiFormatReader();
+    S.reader.setHints(S.hints);
+  }
+}
+
+const cv = document.createElement('canvas');
+const cx = cv.getContext('2d', { willReadFrequently: true });
+/** The part of the video frame that sits under the guide box (the video fills the screen like object-fit: cover). */
+function boxRegion(v) {
+  const vw = v.videoWidth, vh = v.videoHeight, sw = window.innerWidth, sh = window.innerHeight;
+  const k = Math.max(sw / vw, sh / vh), ox = (sw - vw * k) / 2, oy = (sh - vh * k) / 2;
+  const r = $('box').getBoundingClientRect();
+  const mx = r.width * 0.12, my = r.height * 0.25;
+  const x0 = Math.max(0, (r.left - mx - ox) / k), y0 = Math.max(0, (r.top - my - oy) / k);
+  const x1 = Math.min(vw, (r.right + mx - ox) / k), y1 = Math.min(vh, (r.bottom + my - oy) / k);
+  return [x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)];
+}
+
+async function decodeFrame() {
+  const v = $('v');
+  if (v.readyState < 2 || !v.videoWidth) return '';
+  if (S.detector) {
+    const found = await S.detector.detect(v);
+    const box = $('box').getBoundingClientRect();
+    // prefer a code whose centre is inside the guide box
+    const k = Math.max(window.innerWidth / v.videoWidth, window.innerHeight / v.videoHeight);
+    const ox = (window.innerWidth - v.videoWidth * k) / 2, oy = (window.innerHeight - v.videoHeight * k) / 2;
+    const inside = found.filter(f => {
+      const b = f.boundingBox, cxp = (b.x + b.width / 2) * k + ox, cyp = (b.y + b.height / 2) * k + oy;
+      return cxp >= box.left && cxp <= box.right && cyp >= box.top - box.height && cyp <= box.bottom + box.height;
+    });
+    return (inside[0] || found[0] || {}).rawValue || '';
+  }
+  const [sx, sy, sw, sh] = boxRegion(v);
+  const s = Math.min(1, 1100 / sw);
+  cv.width = Math.round(sw * s);
+  cv.height = Math.round(sh * s);
+  cx.drawImage(v, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
+  const Z = window.ZXing;
+  try {
+    return S.reader.decodeWithState(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(cv)))).getText();
+  } catch (e) {
+    return '';
+  } finally {
+    S.reader.reset();
+  }
+}
+
+async function loop() {
+  if (!S.running) return;
+  const t0 = performance.now();
+  let text = '';
+  try { text = await decodeFrame(); } catch (e) { /* skip this frame */ }
+  if (text) consider(String(text).trim());
+  if (S.running) S.timer = setTimeout(loop, Math.max(0, 80 - (performance.now() - t0)));
+}
+
+/** Accept a code only when the same value is read twice in a row, to rule out misreads. */
+function consider(text) {
+  if (!valid(text)) return;
+  const now = Date.now();
+  S.hits = text === S.last && now - S.lastAt < 1500 ? S.hits + 1 : 1;
+  S.last = text;
+  S.lastAt = now;
+  if (S.hits >= 2) accept(text);
+  else setStatus('Reading…');
+}
+
+function stopCamera() {
+  S.running = false;
+  clearTimeout(S.timer);
+  if (S.stream) S.stream.getTracks().forEach(t => t.stop());
+  S.stream = null;
+}
+
+function beep() {
+  try {
+    const A = window.AudioContext || window.webkitAudioContext, ac = new A(), o = ac.createOscillator(), g = ac.createGain();
+    o.frequency.value = 1760; g.gain.value = 0.15; o.connect(g); g.connect(ac.destination);
+    o.start(); o.stop(ac.currentTime + 0.12);
+  } catch (e) { /* no sound available */ }
+  try { if (navigator.vibrate) navigator.vibrate(80); } catch (e) { /* not supported */ }
+}
+
+function accept(code) {
+  stopCamera();
+  beep();
+  $('doneCode').textContent = code;
+  $('done').hidden = false;
+  deliver(code);
+}
+
+const appUrlOk = u => /^https:\/\/script\.google\.com\/[\w\-./]+$/.test(u.split('?')[0]);
+
+/** Hand the barcode to the app: message to the window that opened us (it answers), else go back to the app's address. */
+function deliver(code) {
+  let acked = false;
+  const opener = window.opener;
+  if (opener && !opener.closed) {
+    window.addEventListener('message', e => {
+      if (e.source === opener && e.data && e.data.type === 'upc-ack' && e.data.code === code) {
+        acked = true;
+        $('doneMsg').textContent = 'Sent to the app.';
+        window.close();
+        setTimeout(() => { $('doneMsg').textContent = 'Sent. Switch back to the app tab.'; showDoneButtons(); }, 400);
+      }
+    });
+    try { opener.postMessage({ type: 'upc-scan', code: code, target: TARGET }, '*'); } catch (e) { /* fall through to the redirect */ }
+    setTimeout(() => { if (!acked) goBack(code); }, 2500); // a phone may slow the app's tab while it is in the background
+  } else {
+    goBack(code);
+  }
+}
+
+function goBack(code) {
+  if (RET && appUrlOk(RET)) {
+    const u = new URL(RET);
+    u.searchParams.set(TARGET, code);
+    if (TARGET === 'upc' && EXP) u.searchParams.set('exp', EXP);
+    $('doneMsg').textContent = 'Opening the app…';
+    location.replace(u.toString());
+  } else {
+    $('doneMsg').textContent = 'Type or paste it into the app.';
+    showDoneButtons();
+  }
+}
+
+function showDoneButtons() { $('doneBtns').hidden = false; }
+function showStart(msg, canRetry) {
+  stopCamera();
+  $('startMsg').textContent = msg;
+  $('startBtn').hidden = !canRetry;
+  $('start').hidden = false;
+  setStatus('Camera off');
+}
+
+$('title').textContent = TARGET === 'exp' ? 'Scan the PO SKU label' : 'Scan product barcode';
+$('startBtn').addEventListener('click', start);
+$('again').addEventListener('click', () => { $('done').hidden = true; $('doneBtns').hidden = true; S.hits = 0; S.last = ''; start(); });
+$('copy').addEventListener('click', () => {
+  const t = $('doneCode').textContent;
+  if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => { $('doneMsg').textContent = 'Copied.'; }, () => {});
+});
+$('close').addEventListener('click', () => {
+  stopCamera();
+  window.close();
+  setTimeout(() => { if (RET && appUrlOk(RET)) location.replace(RET); else history.back(); }, 300);
+});
+$('torch').addEventListener('click', () => {
+  if (!S.track) return;
+  S.torch = !S.torch;
+  S.track.applyConstraints({ advanced: [{ torch: S.torch }] }).then(() => {
+    $('torch').classList.toggle('on', S.torch);
+    $('torch').setAttribute('aria-pressed', String(S.torch));
+  }, () => { S.torch = false; });
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && S.running) { stopCamera(); setStatus('Paused'); }
+  else if (!document.hidden && !S.stream && $('done').hidden && $('start').hidden) start();
+});
+window.addEventListener('pagehide', stopCamera);
+
+start();
+}
+</script>
+</body>
+</html>
